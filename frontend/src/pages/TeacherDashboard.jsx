@@ -1,28 +1,80 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { timetableAPI } from '../api';
+import { timetableAPI, teachersAPI } from '../api';
 import Card from '../components/Card';
 
 const TeacherDashboard = () => {
   const navigate = useNavigate();
   const [timetable, setTimetable] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [teachers, setTeachers] = useState([]);
+  const [selectedTeacherId, setSelectedTeacherId] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filteredTeachers, setFilteredTeachers] = useState([]);
+  const [showDropdown, setShowDropdown] = useState(false);
   const user = JSON.parse(localStorage.getItem('user') || '{}');
 
   useEffect(() => {
+    loadTeachers();
     loadTimetable();
   }, []);
+
+  const loadTeachers = async () => {
+    try {
+      const response = await teachersAPI.getAll();
+      setTeachers(response.data);
+      if (user.teacherId) {
+        setSelectedTeacherId(user.teacherId);
+      }
+    } catch (error) {
+      console.error('Error loading teachers:', error);
+    }
+  };
+
+  const handleSearchChange = (e) => {
+    const query = e.target.value;
+    setSearchQuery(query);
+    
+    if (query.trim() === '') {
+      setFilteredTeachers([]);
+    } else {
+      const filtered = teachers.filter(teacher =>
+        teacher.name.toLowerCase().includes(query.toLowerCase())
+      );
+      setFilteredTeachers(filtered);
+    }
+  };
+
+  const handleSelectTeacher = (teacherId) => {
+    setSelectedTeacherId(teacherId);
+    setSearchQuery('');
+    setShowDropdown(false);
+    loadTimetableForTeacher(teacherId);
+  };
 
   const loadTimetable = async () => {
     try {
       if (user.teacherId) {
         const response = await timetableAPI.getByTeacher(user.teacherId);
         setTimetable(response.data);
+        setSelectedTeacherId(user.teacherId);
       } else {
         // Load all timetable if no teacherId
         const response = await timetableAPI.getAll();
         setTimetable(response.data);
       }
+    } catch (error) {
+      console.error('Error loading timetable:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadTimetableForTeacher = async (teacherId) => {
+    setLoading(true);
+    try {
+      const response = await timetableAPI.getByTeacher(teacherId);
+      setTimetable(response.data);
     } catch (error) {
       console.error('Error loading timetable:', error);
     } finally {
@@ -58,6 +110,59 @@ const TeacherDashboard = () => {
             📅 View Full Timetable
           </button>
         </div>
+
+        {/* Teacher Search Section */}
+        <Card className="mb-8">
+          <div className="space-y-3">
+            <label className="block text-sm font-semibold text-gray-700">
+              🔍 Search Teacher
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                placeholder="Type teacher name (e.g., Teacher 1)"
+                value={searchQuery}
+                onChange={handleSearchChange}
+                onFocus={() => setShowDropdown(true)}
+                onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+              />
+              
+              {/* Dropdown Results */}
+              {showDropdown && searchQuery.trim() !== '' && (
+                <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-300 rounded-lg shadow-lg z-10">
+                  {filteredTeachers.length > 0 ? (
+                    <ul className="max-h-64 overflow-y-auto">
+                      {filteredTeachers.map((teacher) => (
+                        <li
+                          key={teacher._id}
+                          onClick={() => handleSelectTeacher(teacher._id)}
+                          className="px-4 py-3 hover:bg-indigo-50 cursor-pointer border-b last:border-b-0 transition"
+                        >
+                          <div className="font-medium text-gray-800">{teacher.name}</div>
+                          <div className="text-xs text-gray-500">ID: {teacher._id}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="px-4 py-3 text-gray-500 text-center">
+                      No teachers found
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Selected Teacher Display */}
+            {selectedTeacherId && teachers.length > 0 && (
+              <div className="bg-indigo-50 p-3 rounded-lg border border-indigo-200">
+                <div className="text-sm font-medium text-indigo-900">
+                  📌 Selected: {teachers.find(t => t._id === selectedTeacherId)?.name || 'Unknown'}
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
 
         {loading ? (
           <div className="text-center py-12">

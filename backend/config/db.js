@@ -170,6 +170,94 @@ const initializeDB = async () => {
       }
     }
 
+    // Migration: Add branchId column to teachers table if it doesn't exist
+    try {
+      const [teacherColumns] = await promisePool.query(`
+        SELECT COLUMN_NAME 
+        FROM INFORMATION_SCHEMA.COLUMNS 
+        WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'teachers' 
+        AND COLUMN_NAME = 'branchId'
+      `);
+      
+      if (teacherColumns.length === 0) {
+        // Get default branch ID
+        const [defaultBranch] = await promisePool.query('SELECT _id FROM branches LIMIT 1');
+        const defaultBranchId = defaultBranch.length > 0 ? defaultBranch[0]._id : null;
+        
+        if (defaultBranchId) {
+          // Add branchId column (first as nullable, then update, then make not null)
+          await promisePool.query('ALTER TABLE teachers ADD COLUMN branchId INT NULL');
+          
+          // Update all existing teachers to use default branch
+          await promisePool.query('UPDATE teachers SET branchId = ? WHERE branchId IS NULL', [defaultBranchId]);
+          
+          // Make branchId NOT NULL
+          await promisePool.query('ALTER TABLE teachers MODIFY COLUMN branchId INT NOT NULL');
+          
+          // Add foreign key constraint
+          await promisePool.query(`
+            ALTER TABLE teachers 
+            ADD CONSTRAINT fk_teachers_branchId 
+            FOREIGN KEY (branchId) REFERENCES branches(_id) ON DELETE CASCADE
+          `);
+          
+          console.log('✅ Added branchId column to teachers table');
+        }
+      } else {
+        // Column exists, but update any teachers without a branchId
+        try {
+          const [defaultBranch] = await promisePool.query('SELECT _id FROM branches LIMIT 1');
+          const defaultBranchId = defaultBranch.length > 0 ? defaultBranch[0]._id : null;
+          
+          if (defaultBranchId) {
+            const [teachersWithoutBranch] = await promisePool.query('SELECT COUNT(*) AS count FROM teachers WHERE branchId IS NULL');
+            if (teachersWithoutBranch[0].count > 0) {
+              await promisePool.query('UPDATE teachers SET branchId = ? WHERE branchId IS NULL', [defaultBranchId]);
+              console.log(`✅ Updated ${teachersWithoutBranch[0].count} teachers to default branch`);
+            }
+          }
+        } catch (error) {
+          // Silently ignore
+        }
+      }
+    } catch (error) {
+      if (!error.message.includes('Duplicate') && !error.message.includes('already exists')) {
+        console.log('⚠️  Migration warning (teachers branchId):', error.message);
+      }
+    }
+
+    // Migration: Add primarySubjectId column to teachers table if it doesn't exist
+    try {
+      const [cols] = await promisePool.query(`
+        SELECT COLUMN_NAME
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'teachers'
+        AND COLUMN_NAME = 'primarySubjectId'
+      `);
+
+      if (cols.length === 0) {
+        // Add as nullable (admins can set later)
+        await promisePool.query('ALTER TABLE teachers ADD COLUMN primarySubjectId INT NULL');
+        // If subjects table exists, add FK constraint
+        try {
+          await promisePool.query(`
+            ALTER TABLE teachers
+            ADD CONSTRAINT fk_teachers_primarySubjectId
+            FOREIGN KEY (primarySubjectId) REFERENCES subjects(_id) ON DELETE SET NULL
+          `);
+        } catch (err) {
+          // ignore fk errors
+        }
+        console.log('✅ Added primarySubjectId column to teachers table');
+      } else {
+        // Ensure any NULL primarySubjectId stays NULL (no-op), nothing else to do
+      }
+    } catch (error) {
+      // ignore
+    }
+
     // Migration: Add studentId column if it doesn't exist
     try {
       const [columns] = await promisePool.query(`
@@ -217,6 +305,18 @@ const initializeDB = async () => {
         credits INT NOT NULL,
         hoursPerWeek INT NOT NULL,
         createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    // Teacher extra subjects mapping table (teacher can have 0..N extra subjects)
+    await promisePool.query(`
+      CREATE TABLE IF NOT EXISTS teacher_extra_subjects (
+        teacherId INT NOT NULL,
+        subjectId INT NOT NULL,
+        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (teacherId, subjectId),
+        FOREIGN KEY (teacherId) REFERENCES teachers(_id) ON DELETE CASCADE,
+        FOREIGN KEY (subjectId) REFERENCES subjects(_id) ON DELETE CASCADE
       )
     `);
 
@@ -314,16 +414,31 @@ const initializeDB = async () => {
       console.log('✅ Default admin user created: username=admin, password=admin123');
     }
 
+    // Create a sample branch if not exist
+    const [branchCount] = await promisePool.query('SELECT COUNT(*) AS count FROM branches');
+    let sampleBranchId = null;
+    if (branchCount[0].count === 0) {
+      const [result] = await promisePool.query(
+        'INSERT INTO branches (name, code, description) VALUES (?, ?, ?)',
+        ['Computer Science', 'CS', 'Computer Science and Engineering']
+      );
+      sampleBranchId = result.insertId;
+      console.log('✅ Sample branch created: Computer Science (CS)');
+    } else {
+      const [existingBranch] = await promisePool.query('SELECT _id FROM branches LIMIT 1');
+      sampleBranchId = existingBranch[0]._id;
+    }
+
     // Create a sample teacher and default teacher user if not exist
     const [teacherCount] = await promisePool.query('SELECT COUNT(*) AS count FROM teachers');
     let sampleTeacherId = null;
     if (teacherCount[0].count === 0) {
       const [result] = await promisePool.query(
-        'INSERT INTO teachers (name, department, email) VALUES (?, ?, ?)',
-        ['John Doe', 'Mathematics', 'teacher@example.com']
+        'INSERT INTO teachers (name, department, email, branchId) VALUES (?, ?, ?, ?)',
+        ['John Doe', 'Mathematics', 'teacher@example.com', sampleBranchId]
       );
       sampleTeacherId = result.insertId;
-      console.log('✅ Sample teacher created: John Doe (Mathematics)');
+      console.log('✅ Sample teacher created: John Doe (Mathematics) - Branch: CS');
     } else {
       const [existingTeacher] = await promisePool.query('SELECT _id FROM teachers LIMIT 1');
       sampleTeacherId = existingTeacher[0]._id;
@@ -338,21 +453,6 @@ const initializeDB = async () => {
         ['teacher', hashedPassword, 'teacher', sampleTeacherId]
       );
       console.log('✅ Default teacher user created: username=teacher, password=teacher123');
-    }
-
-    // Create a sample branch if not exist
-    const [branchCount] = await promisePool.query('SELECT COUNT(*) AS count FROM branches');
-    let sampleBranchId = null;
-    if (branchCount[0].count === 0) {
-      const [result] = await promisePool.query(
-        'INSERT INTO branches (name, code, description) VALUES (?, ?, ?)',
-        ['Computer Science', 'CS', 'Computer Science and Engineering']
-      );
-      sampleBranchId = result.insertId;
-      console.log('✅ Sample branch created: Computer Science (CS)');
-    } else {
-      const [existingBranch] = await promisePool.query('SELECT _id FROM branches LIMIT 1');
-      sampleBranchId = existingBranch[0]._id;
     }
 
     // Create a sample classroom and student if not exist

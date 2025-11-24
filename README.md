@@ -11,6 +11,16 @@ A modern full-stack web application for managing school/college timetables, teac
 - **Modern UI**: Beautiful, responsive design with Tailwind CSS
 - **Real-time Updates**: Dynamic data fetching and updates
 
+## 🆕 What's New (Recent Changes)
+
+- Teachers and Students now support assigning a `branch` at creation so people are not stuck in a default branch.
+- Admin-created students and teachers automatically get a user account so they can log in immediately (username/password fields in the Admin UI).
+- Teachers can now have a `primary subject` (optional) and 0..N `extra subjects` — the timetable generator and manual timetable assignments respect these constraints and branch ownership.
+- Teacher search/filter added to the Teacher Dashboard: select a teacher to view only that teacher's timetable.
+- Breaks: "Apply to all days" option added to the Add Break modal. Backend endpoints (`POST /breaks` and `POST /breaks/bulk`) accept `applyToAllDays` / `days` arrays to create per-day break entries (defaults to Monday–Friday).
+
+These enhancements improve role/branch correctness, make onboarding faster, and tighten timetable assignment rules.
+
 ## 🛠 Tech Stack
 
 ### Frontend

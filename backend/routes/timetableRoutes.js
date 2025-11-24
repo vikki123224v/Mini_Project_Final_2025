@@ -220,6 +220,24 @@ router.post('/', authMiddleware, roleMiddleware(['admin']), async (req, res) => 
       return res.status(400).json({ error: 'Missing required fields' });
     }
 
+    // Validate teacher/branch/subject constraints
+    const [classRows] = await pool.query('SELECT _id, branchId FROM classrooms WHERE _id = ?', [classId]);
+    const [teacherRows] = await pool.query('SELECT _id, branchId, primarySubjectId FROM teachers WHERE _id = ?', [teacherId]);
+    const classroom = classRows[0];
+    const teacher = teacherRows[0];
+    if (!classroom) return res.status(400).json({ error: 'Classroom not found' });
+    if (!teacher) return res.status(400).json({ error: 'Teacher not found' });
+
+    // teacher must belong to same branch as classroom
+    if (teacher.branchId && classroom.branchId && Number(teacher.branchId) !== Number(classroom.branchId)) {
+      return res.status(400).json({ error: 'Teacher does not belong to the classroom branch' });
+    }
+
+    // if teacher has a primarySubjectId, enforce it
+    if (teacher.primarySubjectId && Number(teacher.primarySubjectId) !== Number(subjectId)) {
+      return res.status(400).json({ error: 'Teacher is not assigned to teach this subject' });
+    }
+
     const [result] = await pool.query(
       'INSERT INTO timetable (classId, subjectId, teacherId, day, timeSlot) VALUES (?, ?, ?, ?, ?)',
       [classId, subjectId, teacherId, day, timeSlot]
@@ -265,6 +283,24 @@ router.post('/generate', authMiddleware, roleMiddleware(['admin']), async (req, 
     const [teachers] = await pool.query('SELECT * FROM teachers');
     const [classrooms] = await pool.query('SELECT * FROM classrooms');
 
+    // attach extraSubjectIds to teacher objects
+    const teacherIds = teachers.map(t => t._id);
+    if (teacherIds.length > 0) {
+      const [extraRows] = await pool.query(`
+        SELECT teacherId, subjectId
+        FROM teacher_extra_subjects
+        WHERE teacherId IN (${teacherIds.map(() => '?').join(',')})
+      `, teacherIds);
+      const extrasMap = {};
+      for (const r of extraRows) {
+        extrasMap[r.teacherId] = extrasMap[r.teacherId] || [];
+        extrasMap[r.teacherId].push(r.subjectId);
+      }
+      teachers.forEach(t => t.extraSubjectIds = extrasMap[t._id] || []);
+    } else {
+      teachers.forEach(t => t.extraSubjectIds = []);
+    }
+
     if (subjects.length === 0 || teachers.length === 0 || classrooms.length === 0) {
       return res.status(400).json({ error: 'Need at least one subject, teacher, and classroom to generate timetable' });
     }
@@ -280,25 +316,51 @@ router.post('/generate', authMiddleware, roleMiddleware(['admin']), async (req, 
     // Generate timetable for each classroom
     for (const classroom of classrooms) {
       let subjectIndex = 0;
-      let timeSlotIndex = 0;
-
       // Distribute subjects across all days and time slots for this classroom
       for (const day of days) {
         for (const timeSlot of timeSlots) {
           if (subjects.length > 0) {
             const subject = subjects[subjectIndex % subjects.length];
-            const teacher = teachers[subjectIndex % teachers.length];
+
+            // Find eligible teachers: same branch AND either no primarySubject restriction or matches subject
+            const eligible = teachers.filter(t => {
+              // ensure t.branchId is present and matches classroom branch
+              if (!t.branchId || !classroom.branchId) return false;
+              if (Number(t.branchId) !== Number(classroom.branchId)) return false;
+              // allow if primarySubject matches OR subject is in extraSubjectIds, or no primary restriction
+              if (t.primarySubjectId && Number(t.primarySubjectId) !== Number(subject._id)) {
+                // check extras
+                if (!Array.isArray(t.extraSubjectIds) || !t.extraSubjectIds.map(Number).includes(Number(subject._id))) {
+                  return false;
+                }
+              }
+              return true;
+            });
+
+            // If no teacher with primarySubject match, allow teachers with same branch and no primarySubject
+            let chosenTeacher = null;
+            if (eligible.length > 0) {
+              chosenTeacher = eligible[subjectIndex % eligible.length];
+            } else {
+              const fallback = teachers.filter(t => t.branchId && classroom.branchId && Number(t.branchId) === Number(classroom.branchId) && !t.primarySubjectId);
+              if (fallback.length > 0) chosenTeacher = fallback[subjectIndex % fallback.length];
+            }
+
+            // If still no teacher found, skip this assignment (do not create entry)
+            if (!chosenTeacher) {
+              subjectIndex++;
+              continue;
+            }
 
             entries.push({
               classId: classroom._id,
               subjectId: subject._id,
-              teacherId: teacher._id,
+              teacherId: chosenTeacher._id,
               day,
               timeSlot
             });
 
             subjectIndex++;
-            timeSlotIndex++;
           }
         }
       }
@@ -327,6 +389,24 @@ router.post('/generate', authMiddleware, roleMiddleware(['admin']), async (req, 
 router.put('/:id', authMiddleware, roleMiddleware(['admin']), async (req, res) => {
   try {
     const { classId, subjectId, teacherId, day, timeSlot } = req.body;
+
+    // Validate teacher/branch/subject constraints
+    const [classRows] = await pool.query('SELECT _id, branchId FROM classrooms WHERE _id = ?', [classId]);
+    const [teacherRows] = await pool.query('SELECT _id, branchId, primarySubjectId FROM teachers WHERE _id = ?', [teacherId]);
+    const classroom = classRows[0];
+    const teacher = teacherRows[0];
+    if (!classroom) return res.status(400).json({ error: 'Classroom not found' });
+    if (!teacher) return res.status(400).json({ error: 'Teacher not found' });
+
+    // teacher must belong to same branch as classroom
+    if (teacher.branchId && classroom.branchId && Number(teacher.branchId) !== Number(classroom.branchId)) {
+      return res.status(400).json({ error: 'Teacher does not belong to the classroom branch' });
+    }
+
+    // if teacher has a primarySubjectId, enforce it
+    if (teacher.primarySubjectId && Number(teacher.primarySubjectId) !== Number(subjectId)) {
+      return res.status(400).json({ error: 'Teacher is not assigned to teach this subject' });
+    }
 
     const [result] = await pool.query(
       'UPDATE timetable SET classId = ?, subjectId = ?, teacherId = ?, day = ?, timeSlot = ? WHERE _id = ?',

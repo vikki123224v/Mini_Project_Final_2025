@@ -107,10 +107,37 @@ router.get('/my-class', authMiddleware, roleMiddleware(['student']), async (req,
 // Add break (Admin only)
 router.post('/', authMiddleware, roleMiddleware(['admin']), async (req, res) => {
   try {
-    const { classId, breakType, day, timeSlot, description } = req.body;
+    const { classId, breakType, day, timeSlot, description, applyToAllDays, days } = req.body;
 
-    if (!classId || !breakType || !day || !timeSlot) {
-      return res.status(400).json({ error: 'Missing required fields (classId, breakType, day, timeSlot)' });
+    if (!classId || !breakType || !timeSlot) {
+      return res.status(400).json({ error: 'Missing required fields (classId, breakType, timeSlot)' });
+    }
+
+    // If applyToAllDays is set, insert a break row for each day in the days list (default Mon-Fri)
+    if (applyToAllDays) {
+      const daysList = Array.isArray(days) && days.length > 0 ? days : ['Monday','Tuesday','Wednesday','Thursday','Friday'];
+      const inserted = [];
+      const errors = [];
+
+      for (const d of daysList) {
+        try {
+          const [result] = await pool.query(
+            'INSERT INTO breaks (classId, breakType, day, timeSlot, description) VALUES (?, ?, ?, ?, ?)',
+            [classId, breakType, d, timeSlot, description || null]
+          );
+          inserted.push(result.insertId);
+        } catch (err) {
+          if (err.code !== 'ER_DUP_ENTRY') {
+            errors.push({ day: d, error: err.message });
+          }
+        }
+      }
+
+      return res.status(201).json({ message: `Added break to ${inserted.length} day(s) for the class`, inserted: inserted.length, errors: errors.length > 0 ? errors : undefined });
+    }
+
+    if (!day) {
+      return res.status(400).json({ error: 'Missing required field: day' });
     }
 
     const [result] = await pool.query(
@@ -204,37 +231,42 @@ router.delete('/:id', authMiddleware, roleMiddleware(['admin']), async (req, res
 });
 
 // Add breaks to multiple classes at once (Admin only)
+// Supports optional `days` array to add breaks across multiple days for each class
 router.post('/bulk', authMiddleware, roleMiddleware(['admin']), async (req, res) => {
   try {
-    const { classIds, breakType, day, timeSlot, description } = req.body;
+    const { classIds, breakType, day, timeSlot, description, days } = req.body;
 
     if (!classIds || !Array.isArray(classIds) || classIds.length === 0) {
       return res.status(400).json({ error: 'classIds must be a non-empty array' });
     }
 
-    if (!breakType || !day || !timeSlot) {
-      return res.status(400).json({ error: 'Missing required fields (breakType, day, timeSlot)' });
+    if (!breakType || !timeSlot) {
+      return res.status(400).json({ error: 'Missing required fields (breakType, timeSlot)' });
     }
+
+    const daysList = Array.isArray(days) && days.length > 0 ? days : (day ? [day] : ['Monday','Tuesday','Wednesday','Thursday','Friday']);
 
     const inserted = [];
     const errors = [];
 
     for (const classId of classIds) {
-      try {
-        const [result] = await pool.query(
-          'INSERT INTO breaks (classId, breakType, day, timeSlot, description) VALUES (?, ?, ?, ?, ?)',
-          [classId, breakType, day, timeSlot, description || null]
-        );
-        inserted.push(result.insertId);
-      } catch (error) {
-        if (error.code !== 'ER_DUP_ENTRY') {
-          errors.push({ classId, error: error.message });
+      for (const d of daysList) {
+        try {
+          const [result] = await pool.query(
+            'INSERT INTO breaks (classId, breakType, day, timeSlot, description) VALUES (?, ?, ?, ?, ?)',
+            [classId, breakType, d, timeSlot, description || null]
+          );
+          inserted.push(result.insertId);
+        } catch (err) {
+          if (err.code !== 'ER_DUP_ENTRY') {
+            errors.push({ classId, day: d, error: err.message });
+          }
         }
       }
     }
 
     res.status(201).json({
-      message: `Added break to ${inserted.length} class(es)`,
+      message: `Added break to ${inserted.length} entry(ies)`,
       inserted: inserted.length,
       errors: errors.length > 0 ? errors : undefined
     });

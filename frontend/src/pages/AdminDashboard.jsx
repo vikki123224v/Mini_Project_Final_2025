@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { teachersAPI, subjectsAPI, branchesAPI, classroomsAPI, timetableAPI, studentsAPI, breaksAPI } from '../api';
+import { teachersAPI, subjectsAPI, branchesAPI, classroomsAPI, timetableAPI, studentsAPI, breaksAPI, authAPI } from '../api';
 import Card from '../components/Card';
 
 const AdminDashboard = () => {
@@ -16,13 +16,13 @@ const AdminDashboard = () => {
   const [activeModal, setActiveModal] = useState(null);
 
   // Modal state
-  const [teacherForm, setTeacherForm] = useState({ name: '', department: '', email: '' });
+  const [teacherForm, setTeacherForm] = useState({ name: '', department: '', email: '', branchId: '', primarySubjectId: '', extraSubjectIds: [], username: '', password: '' });
   const [subjectForm, setSubjectForm] = useState({ name: '', credits: '', hoursPerWeek: '' });
   const [branchForm, setBranchForm] = useState({ name: '', code: '', description: '' });
   const [classroomForm, setClassroomForm] = useState({ name: '', branchId: '', section: '', capacity: '' });
-  const [studentForm, setStudentForm] = useState({ name: '', email: '', studentId: '', classroomId: '' });
+  const [studentForm, setStudentForm] = useState({ name: '', email: '', studentId: '', classroomId: '', username: '', password: '' });
   const [timetableForm, setTimetableForm] = useState({ _id: null, classId: '', subjectId: '', teacherId: '', day: 'Monday', timeSlot: '09:00-10:00' });
-  const [breakForm, setBreakForm] = useState({ _id: null, classId: '', breakType: 'Lunch Break', day: 'Monday', timeSlot: '12:00-13:00', description: '', applyToAll: false, customTimeSlot: '' });
+  const [breakForm, setBreakForm] = useState({ _id: null, classId: '', breakType: 'Lunch Break', day: 'Monday', timeSlot: '12:00-13:00', description: '', applyToAll: false, applyToAllDays: false, customTimeSlot: '' });
 
   useEffect(() => {
     loadData();
@@ -108,11 +108,30 @@ const AdminDashboard = () => {
   const handleAddTeacher = async (e) => {
     e.preventDefault();
     try {
-      await teachersAPI.create(teacherForm);
+      // First create the teacher record
+      const teacherRes = await teachersAPI.create({
+        name: teacherForm.name,
+        department: teacherForm.department,
+        email: teacherForm.email,
+        branchId: teacherForm.branchId,
+        primarySubjectId: teacherForm.primarySubjectId || null,
+        extraSubjectIds: teacherForm.extraSubjectIds || []
+      });
+
+      // Then create the user account for login
+      if (teacherRes.data && teacherRes.data._id) {
+        await authAPI.register({
+          username: teacherForm.username,
+          password: teacherForm.password,
+          role: 'teacher',
+          teacherId: teacherRes.data._id
+        });
+      }
+
       setActiveModal(null);
-      setTeacherForm({ name: '', department: '', email: '' });
+      setTeacherForm({ name: '', department: '', email: '', branchId: '', primarySubjectId: '', extraSubjectIds: [], username: '', password: '' });
       loadData();
-      alert('Teacher added successfully!');
+      alert('Teacher added successfully! They can now login with their username and password.');
     } catch (error) {
       alert(error.response?.data?.error || 'Failed to add teacher');
     }
@@ -171,11 +190,28 @@ const AdminDashboard = () => {
   const handleAddStudent = async (e) => {
     e.preventDefault();
     try {
-      await studentsAPI.create(studentForm);
+      // First create the student record
+      const studentRes = await studentsAPI.create({
+        name: studentForm.name,
+        email: studentForm.email,
+        studentId: studentForm.studentId,
+        classroomId: studentForm.classroomId
+      });
+
+      // Then create the user account for login
+      if (studentRes.data && studentRes.data._id) {
+        await authAPI.register({
+          username: studentForm.username,
+          password: studentForm.password,
+          role: 'student',
+          studentId: studentRes.data._id
+        });
+      }
+
       setActiveModal(null);
-      setStudentForm({ name: '', email: '', studentId: '', classroomId: '' });
+      setStudentForm({ name: '', email: '', studentId: '', classroomId: '', username: '', password: '' });
       loadData();
-      alert('Student added successfully!');
+      alert('Student added successfully! They can now login with their username and password.');
     } catch (error) {
       alert(error.response?.data?.error || 'Failed to add student');
     }
@@ -206,29 +242,54 @@ const AdminDashboard = () => {
         ...breakForm,
         timeSlot: timeSlot
       };
-      
+      // default days list for "all days"
+      const defaultDays = ['Monday','Tuesday','Wednesday','Thursday','Friday'];
+
       if (breakForm.applyToAll && !breakForm.classId) {
         // Apply to all classes
         const classIds = classrooms.map(c => c._id);
-        await breaksAPI.createBulk({
-          classIds,
-          breakType: breakData.breakType,
-          day: breakData.day,
-          timeSlot: breakData.timeSlot,
-          description: breakData.description
-        });
+        if (breakForm.applyToAllDays) {
+          const daysList = breakForm.days && breakForm.days.length > 0 ? breakForm.days : defaultDays;
+          await breaksAPI.createBulk({
+            classIds,
+            breakType: breakData.breakType,
+            timeSlot: breakData.timeSlot,
+            description: breakData.description,
+            days: daysList
+          });
+        } else {
+          await breaksAPI.createBulk({
+            classIds,
+            breakType: breakData.breakType,
+            day: breakData.day,
+            timeSlot: breakData.timeSlot,
+            description: breakData.description
+          });
+        }
       } else {
         // Apply to single class
-        await breaksAPI.create({
-          classId: breakData.classId,
-          breakType: breakData.breakType,
-          day: breakData.day,
-          timeSlot: breakData.timeSlot,
-          description: breakData.description
-        });
+        if (breakForm.applyToAllDays) {
+          const daysList = breakForm.days && breakForm.days.length > 0 ? breakForm.days : defaultDays;
+          await breaksAPI.create({
+            classId: breakData.classId,
+            breakType: breakData.breakType,
+            timeSlot: breakData.timeSlot,
+            description: breakData.description,
+            applyToAllDays: true,
+            days: daysList
+          });
+        } else {
+          await breaksAPI.create({
+            classId: breakData.classId,
+            breakType: breakData.breakType,
+            day: breakData.day,
+            timeSlot: breakData.timeSlot,
+            description: breakData.description
+          });
+        }
       }
       setActiveModal(null);
-      setBreakForm({ _id: null, classId: '', breakType: 'Lunch Break', day: 'Monday', timeSlot: '12:00-13:00', description: '', applyToAll: false, customTimeSlot: '' });
+      setBreakForm({ _id: null, classId: '', breakType: 'Lunch Break', day: 'Monday', timeSlot: '12:00-13:00', description: '', applyToAll: false, applyToAllDays: false, customTimeSlot: '' });
       loadData();
       alert('Break added successfully!');
     } catch (error) {
@@ -416,6 +477,9 @@ const AdminDashboard = () => {
                       <th className="px-4 py-3 text-left">Name</th>
                       <th className="px-4 py-3 text-left">Department</th>
                       <th className="px-4 py-3 text-left">Email</th>
+                      <th className="px-4 py-3 text-left">Branch</th>
+                      <th className="px-4 py-3 text-left">Primary Subject</th>
+                      <th className="px-4 py-3 text-left">Extra Subjects</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -424,6 +488,11 @@ const AdminDashboard = () => {
                         <td className="px-4 py-3">{teacher.name}</td>
                         <td className="px-4 py-3">{teacher.department}</td>
                         <td className="px-4 py-3">{teacher.email}</td>
+                        <td className="px-4 py-3">
+                          {teacher.branchCode ? `${teacher.branchCode} - ${teacher.branchName}` : 'N/A'}
+                        </td>
+                        <td className="px-4 py-3">{teacher.primarySubjectName || '-'}</td>
+                        <td className="px-4 py-3">{(teacher.extraSubjects || []).map(s => s.name).join(', ') || '-'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -608,13 +677,13 @@ const AdminDashboard = () => {
       {/* Teacher Modal */}
       {activeModal === 'teacher' && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl p-8 max-w-md w-full">
+          <div className="bg-white rounded-xl p-8 max-w-md w-full max-h-full overflow-y-auto">
             <h2 className="text-2xl font-bold mb-4">Add Teacher</h2>
-            <form onSubmit={handleAddTeacher} className="space-y-4">
+            <form onSubmit={handleAddTeacher} className="space-y-3">
               <input
                 type="text"
                 placeholder="Teacher Name"
-                className="w-full px-4 py-2 border rounded-lg"
+                className="w-full px-4 py-2 border rounded-lg text-sm"
                 value={teacherForm.name}
                 onChange={(e) => setTeacherForm({ ...teacherForm, name: e.target.value })}
                 required
@@ -622,7 +691,7 @@ const AdminDashboard = () => {
               <input
                 type="text"
                 placeholder="Department"
-                className="w-full px-4 py-2 border rounded-lg"
+                className="w-full px-4 py-2 border rounded-lg text-sm"
                 value={teacherForm.department}
                 onChange={(e) => setTeacherForm({ ...teacherForm, department: e.target.value })}
                 required
@@ -630,24 +699,92 @@ const AdminDashboard = () => {
               <input
                 type="email"
                 placeholder="Email"
-                className="w-full px-4 py-2 border rounded-lg"
+                className="w-full px-4 py-2 border rounded-lg text-sm"
                 value={teacherForm.email}
                 onChange={(e) => setTeacherForm({ ...teacherForm, email: e.target.value })}
                 required
               />
-              <div className="flex gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Branch</label>
+                <select
+                  className="w-full px-4 py-2 border rounded-lg text-sm"
+                  value={teacherForm.branchId}
+                  onChange={(e) => setTeacherForm({ ...teacherForm, branchId: e.target.value })}
+                  required
+                >
+                  <option value="" disabled>Select branch</option>
+                  {branches.map(b => (
+                    <option key={b._id} value={b._id}>
+                      {b.code} - {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="mt-2">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Primary Subject (optional)</label>
+                <select
+                  className="w-full px-4 py-2 border rounded-lg text-sm"
+                  value={teacherForm.primarySubjectId || ''}
+                  onChange={(e) => setTeacherForm({ ...teacherForm, primarySubjectId: e.target.value || '' })}
+                >
+                  <option value="">(No restriction) - can teach any subject</option>
+                  {subjects.map(s => (
+                    <option key={s._id} value={s._id}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="mt-2">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Extra Subjects (optional)</label>
+                <select
+                  multiple
+                  className="w-full px-4 py-2 border rounded-lg text-sm h-32"
+                  value={teacherForm.extraSubjectIds}
+                  onChange={(e) => {
+                    const selected = Array.from(e.target.selectedOptions).map(o => o.value);
+                    setTeacherForm({ ...teacherForm, extraSubjectIds: selected });
+                  }}
+                >
+                  {subjects.map(s => (
+                    <option key={s._id} value={s._id}>{s.name}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-gray-500 mt-1">Hold Ctrl/Cmd to select multiple subjects</p>
+              </div>
+
+              <div className="border-t pt-3 mt-3">
+                <p className="text-xs font-semibold text-gray-700 mb-2">Login Credentials</p>
+                <input
+                  type="text"
+                  placeholder="Username (for login)"
+                  className="w-full px-4 py-2 border rounded-lg text-sm"
+                  value={teacherForm.username}
+                  onChange={(e) => setTeacherForm({ ...teacherForm, username: e.target.value })}
+                  required
+                />
+                <input
+                  type="password"
+                  placeholder="Password (for login)"
+                  className="w-full px-4 py-2 border rounded-lg text-sm mt-2"
+                  value={teacherForm.password}
+                  onChange={(e) => setTeacherForm({ ...teacherForm, password: e.target.value })}
+                  required
+                />
+              </div>
+
+              <div className="flex gap-4 pt-3">
                 <button
                   type="button"
                   onClick={() => setActiveModal(null)}
-                  className="flex-1 bg-gray-200 text-gray-800 py-2 rounded-lg font-semibold"
+                  className="flex-1 bg-gray-200 text-gray-800 py-2 rounded-lg font-semibold text-sm"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 bg-blue-600 text-white py-2 rounded-lg font-semibold hover:bg-blue-700"
+                  className="flex-1 bg-blue-600 text-white py-2 rounded-lg font-semibold hover:bg-blue-700 text-sm"
                 >
-                  Add
+                  Add Teacher
                 </button>
               </div>
             </form>
@@ -955,6 +1092,19 @@ const AdminDashboard = () => {
                 </label>
               </div>
 
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="applyToAllDays"
+                  checked={breakForm.applyToAllDays}
+                  onChange={(e) => setBreakForm({ ...breakForm, applyToAllDays: e.target.checked })}
+                  className="w-4 h-4"
+                />
+                <label htmlFor="applyToAllDays" className="text-sm font-medium text-gray-700">
+                  Apply to all days (Mon–Fri)
+                </label>
+              </div>
+
               {!breakForm.applyToAll && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Class</label>
@@ -975,19 +1125,21 @@ const AdminDashboard = () => {
               )}
 
               <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Day</label>
-                  <select
-                    className="w-full px-4 py-2 border rounded-lg"
-                    value={breakForm.day}
-                    onChange={(e) => setBreakForm({ ...breakForm, day: e.target.value })}
-                    required
-                  >
-                    {['Monday','Tuesday','Wednesday','Thursday','Friday'].map(d => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                </div>
+                {!breakForm.applyToAllDays && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Day</label>
+                    <select
+                      className="w-full px-4 py-2 border rounded-lg"
+                      value={breakForm.day}
+                      onChange={(e) => setBreakForm({ ...breakForm, day: e.target.value })}
+                      required={!breakForm.applyToAllDays}
+                    >
+                      {['Monday','Tuesday','Wednesday','Thursday','Friday'].map(d => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Time Slot</label>
                   <select
@@ -1072,13 +1224,13 @@ const AdminDashboard = () => {
       {/* Student Modal */}
       {activeModal === 'student' && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl p-8 max-w-md w-full">
+          <div className="bg-white rounded-xl p-8 max-w-md w-full max-h-full overflow-y-auto">
             <h2 className="text-2xl font-bold mb-4">Add Student</h2>
-            <form onSubmit={handleAddStudent} className="space-y-4">
+            <form onSubmit={handleAddStudent} className="space-y-3">
               <input
                 type="text"
                 placeholder="Student Name"
-                className="w-full px-4 py-2 border rounded-lg"
+                className="w-full px-4 py-2 border rounded-lg text-sm"
                 value={studentForm.name}
                 onChange={(e) => setStudentForm({ ...studentForm, name: e.target.value })}
                 required
@@ -1086,7 +1238,7 @@ const AdminDashboard = () => {
               <input
                 type="email"
                 placeholder="Email"
-                className="w-full px-4 py-2 border rounded-lg"
+                className="w-full px-4 py-2 border rounded-lg text-sm"
                 value={studentForm.email}
                 onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })}
                 required
@@ -1094,7 +1246,7 @@ const AdminDashboard = () => {
               <input
                 type="text"
                 placeholder="Student ID"
-                className="w-full px-4 py-2 border rounded-lg"
+                className="w-full px-4 py-2 border rounded-lg text-sm"
                 value={studentForm.studentId}
                 onChange={(e) => setStudentForm({ ...studentForm, studentId: e.target.value })}
                 required
@@ -1102,30 +1254,53 @@ const AdminDashboard = () => {
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Class</label>
                 <select
-                  className="w-full px-4 py-2 border rounded-lg"
+                  className="w-full px-4 py-2 border rounded-lg text-sm"
                   value={studentForm.classroomId}
                   onChange={(e) => setStudentForm({ ...studentForm, classroomId: e.target.value })}
                   required
                 >
                   <option value="" disabled>Select class</option>
                   {classrooms.map(c => (
-                    <option key={c._id} value={c._id}>{c.name}</option>
+                    <option key={c._id} value={c._id}>
+                      {c.branchCode ? `${c.branchCode} - ${c.name} (Sec ${c.section})` : c.name}
+                    </option>
                   ))}
                 </select>
               </div>
-              <div className="flex gap-4">
+              
+              <div className="border-t pt-3 mt-3">
+                <p className="text-xs font-semibold text-gray-700 mb-2">Login Credentials</p>
+                <input
+                  type="text"
+                  placeholder="Username (for login)"
+                  className="w-full px-4 py-2 border rounded-lg text-sm"
+                  value={studentForm.username}
+                  onChange={(e) => setStudentForm({ ...studentForm, username: e.target.value })}
+                  required
+                />
+                <input
+                  type="password"
+                  placeholder="Password (for login)"
+                  className="w-full px-4 py-2 border rounded-lg text-sm mt-2"
+                  value={studentForm.password}
+                  onChange={(e) => setStudentForm({ ...studentForm, password: e.target.value })}
+                  required
+                />
+              </div>
+
+              <div className="flex gap-4 pt-3">
                 <button
                   type="button"
                   onClick={() => setActiveModal(null)}
-                  className="flex-1 bg-gray-200 text-gray-800 py-2 rounded-lg font-semibold"
+                  className="flex-1 bg-gray-200 text-gray-800 py-2 rounded-lg font-semibold text-sm"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 bg-teal-600 text-white py-2 rounded-lg font-semibold hover:bg-teal-700"
+                  className="flex-1 bg-teal-600 text-white py-2 rounded-lg font-semibold hover:bg-teal-700 text-sm"
                 >
-                  Add
+                  Add Student
                 </button>
               </div>
             </form>
